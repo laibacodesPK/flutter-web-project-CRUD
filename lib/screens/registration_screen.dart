@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../enums/gender.dart';
 import '../utils/validators.dart';
-import '../controllers/auth_controller.dart';
+import '../providers/auth_provider.dart';
 import '../models/user_model.dart';
 import 'login_screen.dart';
 
@@ -24,13 +25,12 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
 
-  final AuthController _authController = AuthController();
-
   Future<void> _handleRegister() async {
     if (_formKey.currentState!.validate() && _selectedGender != null) {
       setState(() => _isLoading = true);
 
-      final success = await _authController.register(
+      final auth = context.read<AuthProvider>();
+      final success = await auth.register(
         _fullNameController.text.trim(),
         _emailController.text.trim(),
         _selectedGender!.displayName,
@@ -148,12 +148,10 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                 ),
                 initialValue: _selectedGender,
                 items: Gender.values.map((g) {
-                  return DropdownMenuItem(
-                      value: g, child: Text(g.displayName));
+                  return DropdownMenuItem(value: g, child: Text(g.displayName));
                 }).toList(),
                 onChanged: (v) => setState(() => _selectedGender = v),
-                validator: (v) =>
-                    v == null ? 'Gender is required' : null,
+                validator: (v) => v == null ? 'Gender is required' : null,
               ),
               const SizedBox(height: 24),
               ElevatedButton(

@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../models/user_model.dart';
 import '../models/course_model.dart';
-import '../controllers/course_controller.dart';
+import '../providers/course_provider.dart';
+import '../providers/auth_provider.dart';
 import '../widgets/course_form_dialog.dart';
 import 'course_detail_screen.dart';
 import 'login_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final UserModel user;
-
   const DashboardScreen({super.key, required this.user});
 
   @override
@@ -16,30 +17,26 @@ class DashboardScreen extends StatefulWidget {
 }
 
 class _DashboardScreenState extends State<DashboardScreen> {
-  final CourseController _controller = CourseController();
+  final TextEditingController _searchController = TextEditingController();
+  bool _showSearch = false;
 
   @override
   void initState() {
     super.initState();
-    _controller.addListener(_onControllerChange);
+    // Load courses on first build.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _controller.loadCourses();
+      context.read<CourseProvider>().loadCourses();
     });
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_onControllerChange);
+    _searchController.dispose();
     super.dispose();
-    _controller.dispose();
   }
 
-  void _onControllerChange() {
-    if (mounted) setState(() {});
-  }
-
-  // ── Open Add-Course dialog ─────────────────────────────────────────────────
-  Future<void> _openAddDialog() async {
+  // ── Add dialog ─────────────────────────────────────────────────────────────
+  Future<void> _openAddDialog(CourseProvider provider) async {
     await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -47,17 +44,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (_) => CourseFormDialog(
-        onSubmit: (title, desc) => _controller.addCourse(title, desc),
+        onSubmit: (title, desc) => provider.addCourse(title, desc),
       ),
     );
-
-    if (_controller.state == LoadState.error && mounted) {
-      _showError(_controller.errorMessage);
+    if (provider.state == LoadState.error && mounted) {
+      _showError(provider.errorMessage);
     }
   }
 
-  // ── Open Edit-Course dialog ────────────────────────────────────────────────
-  Future<void> _openEditDialog(int index, CourseModel course) async {
+  // ── Edit dialog ────────────────────────────────────────────────────────────
+  Future<void> _openEditDialog(
+      CourseProvider provider, int index, CourseModel course) async {
     await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -66,18 +63,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
       builder: (_) => CourseFormDialog(
         existing: course,
-        onSubmit: (title, desc) =>
-            _controller.updateCourse(index, title, desc),
+        onSubmit: (title, desc) => provider.updateCourse(index, title, desc),
       ),
     );
-
-    if (_controller.state == LoadState.error && mounted) {
-      _showError(_controller.errorMessage);
+    if (provider.state == LoadState.error && mounted) {
+      _showError(provider.errorMessage);
     }
   }
 
-  // ── Confirm then delete ────────────────────────────────────────────────────
-  Future<void> _confirmDelete(int index, CourseModel course) async {
+  // ── Delete with confirmation ───────────────────────────────────────────────
+  Future<void> _confirmDelete(
+      CourseProvider provider, int index, CourseModel course) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -109,8 +105,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       ),
     );
 
-    if (confirmed == true) {
-      final success = await _controller.deleteCourse(index);
+    if (confirmed == true && mounted) {
+      final success = await provider.deleteCourse(index);
       if (mounted) {
         if (success) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -120,7 +116,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           );
         } else {
-          _showError(_controller.errorMessage);
+          _showError(provider.errorMessage);
         }
       }
     }
@@ -136,47 +132,101 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Future<void> _handleLogout() async {
+    final auth = context.read<AuthProvider>();
+    final courses = context.read<CourseProvider>();
+    await auth.logout();
+    await courses.clearCache();
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
   // ── Build ──────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Dashboard'),
-        backgroundColor: Colors.blue,
-        foregroundColor: Colors.white,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
-            onPressed: _controller.isLoading ? null : _controller.loadCourses,
+    return Consumer<CourseProvider>(
+      builder: (context, provider, _) {
+        return Scaffold(
+          appBar: AppBar(
+            title: _showSearch
+                ? TextField(
+                    controller: _searchController,
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      hintText: 'Search courses…',
+                      border: InputBorder.none,
+                      hintStyle: TextStyle(color: Colors.white70),
+                    ),
+                    style: const TextStyle(color: Colors.white),
+                    onChanged: provider.search,
+                  )
+                : const Text('Dashboard'),
+            backgroundColor: Colors.blue,
+            foregroundColor: Colors.white,
+            actions: [
+              // Offline indicator
+              if (provider.isOffline)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4),
+                  child: Chip(
+                    label: Text('Offline', style: TextStyle(fontSize: 11)),
+                    avatar: Icon(Icons.wifi_off, size: 14),
+                    backgroundColor: Colors.orange,
+                  ),
+                ),
+              // Search toggle
+              IconButton(
+                icon: Icon(_showSearch ? Icons.close : Icons.search),
+                tooltip: _showSearch ? 'Close search' : 'Search',
+                onPressed: () {
+                  setState(() => _showSearch = !_showSearch);
+                  if (!_showSearch) {
+                    _searchController.clear();
+                    provider.clearSearch();
+                  }
+                },
+              ),
+              // Refresh
+              IconButton(
+                icon: const Icon(Icons.refresh),
+                tooltip: 'Refresh',
+                onPressed: provider.isLoading
+                    ? null
+                    : () => provider.loadCourses(forceRefresh: true),
+              ),
+              // Logout
+              IconButton(
+                icon: const Icon(Icons.logout),
+                tooltip: 'Logout',
+                onPressed: _handleLogout,
+              ),
+            ],
           ),
-          IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'Logout',
-            onPressed: () {
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-                (route) => false,
-              );
-            },
+          body: Column(
+            children: [
+              _buildProfileHeader(),
+              _buildCourseListLabel(provider),
+              Expanded(
+                child: RefreshIndicator(
+                  onRefresh: () => provider.loadCourses(forceRefresh: true),
+                  child: _buildBody(provider),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
-      body: Column(
-        children: [
-          _buildProfileHeader(),
-          _buildCourseListLabel(),
-          Expanded(child: _buildBody()),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openAddDialog,
-        icon: const Icon(Icons.add),
-        label: const Text('Add Course'),
-        backgroundColor: Colors.blue,
-        foregroundColor: Colors.white,
-      ),
+          floatingActionButton: FloatingActionButton.extended(
+            onPressed: () => _openAddDialog(provider),
+            icon: const Icon(Icons.add),
+            label: const Text('Add Course'),
+            backgroundColor: Colors.blue,
+            foregroundColor: Colors.white,
+          ),
+        );
+      },
     );
   }
 
@@ -212,10 +262,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Welcome,',
-                  style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
-                ),
+                Text('Welcome,',
+                    style:
+                        TextStyle(fontSize: 14, color: Colors.grey.shade600)),
                 Text(
                   widget.user.fullName,
                   style: const TextStyle(
@@ -223,7 +272,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
                 Text(
                   widget.user.email,
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                  style:
+                      TextStyle(fontSize: 12, color: Colors.grey.shade600),
                 ),
               ],
             ),
@@ -233,23 +283,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _buildCourseListLabel() {
+  Widget _buildCourseListLabel(CourseProvider provider) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
-            'Courses',
+            provider.searchQuery.isNotEmpty ? 'Search Results' : 'Courses',
             style: TextStyle(
               fontSize: 18,
               fontWeight: FontWeight.bold,
               color: Colors.blue.shade800,
             ),
           ),
-          if (_controller.state == LoadState.success)
+          if (provider.state == LoadState.success)
             Text(
-              '${_controller.courses.length} total',
+              provider.searchQuery.isNotEmpty
+                  ? '${provider.courses.length} found'
+                  : '${provider.totalCount} total',
               style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
             ),
         ],
@@ -258,8 +310,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   // ── Body states ────────────────────────────────────────────────────────────
-  Widget _buildBody() {
-    switch (_controller.state) {
+  Widget _buildBody(CourseProvider provider) {
+    switch (provider.state) {
       case LoadState.loading:
         return const Center(
           child: Column(
@@ -273,58 +325,79 @@ class _DashboardScreenState extends State<DashboardScreen> {
         );
 
       case LoadState.error:
-        return Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.cloud_off, size: 64, color: Colors.red),
-                const SizedBox(height: 16),
-                Text(
-                  _controller.errorMessage,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.red),
+        return ListView(
+          children: [
+            const SizedBox(height: 60),
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.cloud_off, size: 64, color: Colors.red),
+                    const SizedBox(height: 16),
+                    Text(
+                      provider.errorMessage,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.red),
+                    ),
+                    const SizedBox(height: 24),
+                    ElevatedButton.icon(
+                      onPressed: () => provider.loadCourses(),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try Again'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 24),
-                ElevatedButton.icon(
-                  onPressed: _controller.loadCourses,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Try Again'),
-                ),
-              ],
+              ),
             ),
-          ),
+          ],
         );
 
       case LoadState.success:
-        if (_controller.courses.isEmpty) {
-          return const Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.inbox, size: 64, color: Colors.grey),
-                SizedBox(height: 12),
-                Text('No courses yet. Tap + to add one.',
-                    style: TextStyle(color: Colors.grey)),
-              ],
-            ),
+        if (provider.courses.isEmpty) {
+          return ListView(
+            children: [
+              const SizedBox(height: 60),
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      provider.searchQuery.isNotEmpty
+                          ? Icons.search_off
+                          : Icons.inbox,
+                      size: 64,
+                      color: Colors.grey,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      provider.searchQuery.isNotEmpty
+                          ? 'No courses match "${provider.searchQuery}"'
+                          : 'No courses yet. Tap + to add one.',
+                      style: const TextStyle(color: Colors.grey),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            ],
           );
         }
-        return _buildCourseList();
+        return _buildCourseList(provider);
 
       case LoadState.idle:
         return const SizedBox.shrink();
     }
   }
 
-  // ── Course list ────────────────────────────────────────────────────────────
-  Widget _buildCourseList() {
+  Widget _buildCourseList(CourseProvider provider) {
+    final courses = provider.courses;
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 80),
-      itemCount: _controller.courses.length,
+      itemCount: courses.length,
       itemBuilder: (context, index) {
-        final course = _controller.courses[index];
+        final course = courses[index];
         return _CourseCard(
           course: course,
           onTap: () => Navigator.push(
@@ -333,8 +406,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               builder: (_) => CourseDetailScreen(course: course),
             ),
           ),
-          onEdit: () => _openEditDialog(index, course),
-          onDelete: () => _confirmDelete(index, course),
+          onEdit: () => _openEditDialog(provider, index, course),
+          onDelete: () => _confirmDelete(provider, index, course),
         );
       },
     );
@@ -370,7 +443,6 @@ class _CourseCard extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // ID badge
               Container(
                 width: 48,
                 height: 48,
@@ -404,8 +476,8 @@ class _CourseCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       course.body,
-                      style: TextStyle(
-                          fontSize: 13, color: Colors.grey.shade600),
+                      style:
+                          TextStyle(fontSize: 13, color: Colors.grey.shade600),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -413,7 +485,6 @@ class _CourseCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-              // Action buttons
               Column(
                 children: [
                   IconButton(

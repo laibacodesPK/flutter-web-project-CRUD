@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../utils/validators.dart';
-import '../controllers/auth_controller.dart';
+import '../providers/auth_provider.dart';
 import '../models/user_model.dart';
 import 'dashboard_screen.dart';
 import 'registration_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   final UserModel? registeredUser;
-
   const LoginScreen({super.key, this.registeredUser});
 
   @override
@@ -18,12 +18,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
-
   bool _obscurePassword = true;
-  bool _rememberMe = false;
   bool _isLoading = false;
-
-  final AuthController _authController = AuthController();
 
   @override
   void initState() {
@@ -34,46 +30,47 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _handleLogin() async {
-    if (_formKey.currentState!.validate()) {
-      setState(() => _isLoading = true);
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _isLoading = true);
 
-      final success = await _authController.login(
-        _emailController.text.trim(),
-        _passwordController.text,
-      );
+    final auth = context.read<AuthProvider>();
+    final success = await auth.login(
+      _emailController.text.trim(),
+      _passwordController.text,
+    );
 
-      setState(() => _isLoading = false);
+    setState(() => _isLoading = false);
 
-      if (success && mounted) {
-        UserModel user;
-        if (widget.registeredUser != null &&
-            widget.registeredUser!.email == _emailController.text.trim()) {
-          user = widget.registeredUser!;
-        } else {
-          user = UserModel(
-            fullName: _emailController.text.trim().split('@')[0],
-            email: _emailController.text.trim(),
-            gender: 'Other',
-          );
-        }
-        _authController.setUserAfterLogin(user);
-        if (_rememberMe) _authController.setRememberMe(true);
-
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-              builder: (_) => DashboardScreen(user: user)),
-        );
+    if (!mounted) return;
+    if (success) {
+      UserModel user;
+      if (widget.registeredUser != null &&
+          widget.registeredUser!.email == _emailController.text.trim()) {
+        user = widget.registeredUser!;
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Invalid email or password')),
+        user = UserModel(
+          fullName: _emailController.text.trim().split('@')[0],
+          email: _emailController.text.trim(),
+          gender: 'Other',
         );
       }
+      await auth.setUserAfterLogin(user);
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => DashboardScreen(user: user)),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invalid email or password')),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+
     return Scaffold(
       body: Container(
         decoration: BoxDecoration(
@@ -147,12 +144,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 Row(
                   children: [
                     Checkbox(
-                      value: _rememberMe,
+                      value: auth.rememberMe,
                       activeColor: Colors.blue,
-                      onChanged: (v) {
-                        setState(() => _rememberMe = v ?? false);
-                        _authController.setRememberMe(_rememberMe);
-                      },
+                      onChanged: (v) => auth.setRememberMe(v ?? false),
                     ),
                     const Text('Remember Me'),
                     const Spacer(),
